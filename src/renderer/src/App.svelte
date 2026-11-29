@@ -97,13 +97,16 @@
   }
 
   let loadedConnection = $state<string | null>(null)
+  // Not reactive: the guard must not depend on the visible loading flag.
+  let loadingConnection: string | null = null
 
   async function loadRemoteTerminals(connectionId = state.selected): Promise<void> {
-    if (!connectionId || untrack(() => remoteLoading)) return
+    if (!connectionId || loadingConnection === connectionId) return
     if (untrack(() => loadedConnection) !== connectionId) {
       remoteTerminals = []
       remoteTerminalId = null
     }
+    loadingConnection = connectionId
     remoteLoading = true
     remoteError = ''
     try {
@@ -120,7 +123,10 @@
       remoteTerminalId = null
       remoteError = String(cause).replace(/^Error: /, '')
     } finally {
-      remoteLoading = false
+      if (loadingConnection === connectionId) {
+        loadingConnection = null
+        remoteLoading = false
+      }
     }
   }
 

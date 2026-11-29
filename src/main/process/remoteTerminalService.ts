@@ -185,7 +185,7 @@ export class RemoteTerminalService implements TerminalService {
 
   private async open(runId: number): Promise<ServiceInfo> {
     // A dropped socket leaves its server session behind; retire it before opening another.
-    if (this.session) await this.destroy().catch(() => {})
+    if (this.session) await this.destroy()
     const path = `api/v1/terminals/${encodeURIComponent(this.options.serverId)}/api/terminals`
     const { response, token } = await request(this.options.connection, this.options.access, path, {
       method: 'POST',
@@ -351,11 +351,15 @@ export class RemoteTerminalService implements TerminalService {
 
   shutdown(): Promise<void> {
     this.closed = true
-    return this.stop()
+    return this.stop().catch((error) => {
+      // A failed close stays retryable from the cached service.
+      this.closed = false
+      throw error
+    })
   }
 
   // Drop the socket and ask Open Terminal to retire the session. A failed request
-  // (after the one refresh `request` allows) still leaves the socket closed.
+  // (after the one refresh `request` allows) keeps the session id so a retry can delete it.
   private async destroy(): Promise<void> {
     const socket = this.socket
     this.socket = undefined
@@ -369,7 +373,6 @@ export class RemoteTerminalService implements TerminalService {
       }
     }
     const sessionId = this.session
-    this.session = undefined
     if (!sessionId) return
     const { response } = await request(
       this.options.connection,
@@ -380,5 +383,6 @@ export class RemoteTerminalService implements TerminalService {
     // The session may already be gone; anything else must reach the caller.
     if (!response.ok && response.status !== 404)
       throw statusError(response.status, 'close the workspace terminal')
+    if (this.session === sessionId) this.session = undefined
   }
 }

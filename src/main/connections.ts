@@ -475,8 +475,10 @@ export class Connections {
         throw new Error('Invalid workspace terminal')
       const key = id + '\u0000' + terminalId
       const service = this.remoteServices.get(key)
-      this.remoteServices.delete(key)
-      await service?.shutdown()
+      if (!service) return
+      await service.shutdown()
+      // A failed close stays cached so End session can retry the deletion.
+      if (this.remoteServices.get(key) === service) this.remoteServices.delete(key)
     })
     ipcMain.handle('settings:open', (event, open: boolean) => {
       this.shellSender(event)
@@ -773,6 +775,8 @@ export class Connections {
       this.window?.contentView.removeChildView(view)
       view.webContents.close()
     }
+    // Close remote sessions while the saved connection and its token still exist.
+    await this.closeRemoteServices(id).catch(() => {})
     // Revoke against the old address before changing the saved connection.
     await this.sessions.signedOut(id)
     await profile.closeAllConnections()
