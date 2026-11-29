@@ -1,11 +1,11 @@
 import { MessageChannelMain, type WebContents } from 'electron'
-import type { ManagedService } from './managedService'
+import type { TerminalService } from './managedService'
 import { OutputBuffer } from './outputBuffer'
 
 // One attachment owns its port and subscription. A slow view gets bounded output,
 // with one packet in flight until xterm acknowledges consuming it.
 export function attachTerminal(
-  service: ManagedService,
+  service: TerminalService,
   owner: WebContents,
   connectionId: number
 ): void {

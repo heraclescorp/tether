@@ -27,7 +27,8 @@ import {
 import { parseConnectionHeaders } from '../shared/connectionHeaders'
 import { homedir } from 'node:os'
 import type { TerminalTarget } from '../shared/terminal'
-import { ManagedService } from './process/managedService'
+import { ManagedService, type TerminalService } from './process/managedService'
+import { RemoteTerminalService, listRemoteTerminals } from './process/remoteTerminalService'
 import { spawnPty } from './process/nativePty'
 import { attachTerminal } from './process/terminalChannel'
 import { Sessions } from './sessions'
@@ -81,6 +82,7 @@ export class Connections {
   private local = new Map<string | null, LocalConnection>()
   private terminalHeight = 0
   private localShell = new ManagedService(spawnPty, true)
+  private remoteServices = new Map<string, RemoteTerminalService>()
   private settingsOpen = false
   private notificationIds = new Set<string>()
   private notifications = new Map<string, Electron.Notification>()
@@ -264,6 +266,7 @@ export class Connections {
       clearTimeout(local?.retry)
       local?.relay?.stop()
       void local?.handle?.stop()
+      void this.closeRemoteServices(id).catch(() => {})
     }
     const view = this.views.get(id)
     const connection = this.store.connections.find((item) => item.id === id)
@@ -362,6 +365,36 @@ export class Connections {
     else await this.restartTerminal()
   }
 
+  private remoteService(connectionId: string, terminalId: string): RemoteTerminalService {
+    const key = connectionId + '\u0000' + terminalId
+    let service = this.remoteServices.get(key)
+    if (!service) {
+      service = new RemoteTerminalService({
+        connection: () => {
+          const connection = this.store.connections.find((item) => item.id === connectionId)
+          if (!connection) throw new Error('Unknown connection')
+          return connection
+        },
+        serverId: terminalId,
+        sessionId: 'tether-' + connectionId,
+        access: async (force) => this.sessions.refresh(connectionId, force)
+      })
+      this.remoteServices.set(key, service)
+    }
+    return service
+  }
+
+  private async closeRemoteServices(id: string): Promise<void> {
+    const prefix = id + '\u0000'
+    const services: RemoteTerminalService[] = []
+    for (const [key, service] of this.remoteServices) {
+      if (!key.startsWith(prefix)) continue
+      this.remoteServices.delete(key)
+      services.push(service)
+    }
+    await Promise.all(services.map((service) => service.shutdown()))
+  }
+
   private registerIPC(): void {
     ipcMain.handle('terminal:height', (event, height: number) => {
       this.shellSender(event)
@@ -379,7 +412,7 @@ export class Connections {
           typeof target !== 'object'
         )
           return
-        let service: ManagedService
+        let service: TerminalService
         if (target.type === 'shell') {
           service = this.localShell
           if (service.info.status === 'stopped' || service.info.status === 'failed') {
@@ -390,7 +423,7 @@ export class Connections {
                   !/^(ELECTRON_|NODE_OPTIONS$|NODE_PATH$)/i.test(entry[0])
               )
             )
-            void service
+            void this.localShell
               .start(async () => ({
                 file:
                   process.platform === 'win32'
@@ -411,11 +444,39 @@ export class Connections {
           service = this.terminal.getService(target.id)
           if (service.info.status === 'stopped' && !this.store.localServer.sandbox.enabled)
             service = this.terminal.getService(null)
+        } else if (
+          target.type === 'remote' &&
+          typeof target.connectionId === 'string' &&
+          typeof target.terminalId === 'string' &&
+          target.terminalId &&
+          this.store.connections.some((item) => item.id === target.connectionId)
+        ) {
+          const remote = this.remoteService(target.connectionId, target.terminalId)
+          if (remote.info.status === 'stopped' || remote.info.status === 'failed')
+            void remote.start().catch(() => {
+              /* RemoteTerminalService reports the failure in its output. */
+            })
+          service = remote
         } else return
         attachTerminal(service, event.sender, attachment)
       } catch {
         /* Reject requests from embedded or unknown renderers. */
       }
+    })
+    ipcMain.handle('remoteTerminals:list', async (event, id: string) => {
+      this.shellSender(event)
+      const connection = this.store.connections.find((item) => item.id === id)
+      if (!connection) throw new Error('Unknown connection')
+      return listRemoteTerminals(connection, (force) => this.sessions.refresh(id, force))
+    })
+    ipcMain.handle('remoteTerminal:close', async (event, id: string, terminalId: string) => {
+      this.shellSender(event)
+      if (typeof id !== 'string' || typeof terminalId !== 'string' || !terminalId)
+        throw new Error('Invalid workspace terminal')
+      const key = id + '\u0000' + terminalId
+      const service = this.remoteServices.get(key)
+      this.remoteServices.delete(key)
+      await service?.shutdown()
     })
     ipcMain.handle('settings:open', (event, open: boolean) => {
       this.shellSender(event)
@@ -1440,6 +1501,13 @@ export class Connections {
       clearTimeout(local.retry)
       local.relay?.stop()
     }
-    await Promise.all([this.terminal.stop(), this.localShell.shutdown(), stopStdioProcesses()])
+    const remote = [...this.remoteServices.values()]
+    this.remoteServices.clear()
+    await Promise.all([
+      this.terminal.stop(),
+      this.localShell.shutdown(),
+      stopStdioProcesses(),
+      ...remote.map((service) => service.shutdown().catch(() => {}))
+    ])
   }
 }

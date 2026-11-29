@@ -1,7 +1,7 @@
 import type { ToolConnectionInfo, ToolConnectionInput } from './toolConnections'
 import type { AppConfig, RuntimeState } from './config'
 import type { ConnectionInput, ConnectionState } from './connections'
-import type { TerminalTarget, TerminalOutput } from './terminal'
+import type { TerminalTarget, TerminalOutput, RemoteTerminalInfo } from './terminal'
 import type { UpdateState } from './updater'
 import type { ProviderConnectionInfo, ProviderConnectionInput } from './providerConnections'
 
@@ -34,6 +34,8 @@ export interface TetherAPI {
   disconnectTerminal: (id: number) => void
   writeTerminal: (id: number, data: string) => void
   resizeTerminal: (id: number, cols: number, rows: number) => void
+  listRemoteTerminals: (connectionId: string) => Promise<RemoteTerminalInfo[]>
+  closeRemoteTerminal: (connectionId: string, terminalId: string) => Promise<void>
   setSettingsOpen: (open: boolean) => Promise<void>
   getConfig: () => Promise<AppConfig>
   selectDirectory: () => Promise<string | null>

@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Open server-side workspaces in Tether.** The terminal dock gains a Workspace tab that lists the terminal servers your signed-in WebUI exposes and opens them in a native terminal. Type and resize as usual; End session closes the server-side session. Your own device is left to the Open Terminal tab, and other devices and configured servers remain available.
+
 ## [0.1.16] - 2026-11-16
 
 ### Added

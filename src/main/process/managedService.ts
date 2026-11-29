@@ -42,10 +42,18 @@ export function describeProcessExit(name: string, exit: PtyExit, output: string)
     (details ? `\n\n${details}` : ' No diagnostic output was received.')
   )
 }
-type ServiceEvent =
+export type ServiceEvent =
   | { type: 'state'; info: ServiceInfo }
   | { type: 'output'; data: string }
   | { type: 'reset' }
+// What a terminal view needs; local processes and remote terminal sessions both provide it.
+export interface TerminalService {
+  readonly info: ServiceInfo
+  readonly logs: string
+  subscribe(listener: (event: ServiceEvent) => void): () => void
+  write(runId: number, data: unknown): void
+  resize(runId: number, cols: number, rows: number): void
+}
 type ServiceRun = {
   id: number
   abort: AbortController
@@ -58,7 +66,7 @@ type ServiceRun = {
   stopping?: Promise<void>
 }
 
-export class ManagedService {
+export class ManagedService implements TerminalService {
   private run?: ServiceRun
   private pending?: Promise<ServiceInfo>
   private stopping?: Promise<void>

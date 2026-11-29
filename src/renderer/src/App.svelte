@@ -1,7 +1,7 @@
 <script lang="ts">
   import i18n from './lib/i18n'
   /* eslint-disable svelte/no-at-html-tags -- Icons are static SVG imports from Iconoir. */
-  import { onMount } from 'svelte'
+  import { onMount, untrack } from 'svelte'
   import { tooltip } from './actions/tooltip'
   import Settings from './components/Settings.svelte'
   import Terminal from './components/Terminal.svelte'
@@ -14,6 +14,7 @@
   import type { GeneralConfig } from '../../shared/config'
   import { normalizeURL, type Connection, type ConnectionState } from '../../shared/connections'
   import { parseConnectionHeaders } from '../../shared/connectionHeaders'
+  import type { RemoteTerminalInfo } from '../../shared/terminal'
 
   let state = $state<ConnectionState>({
     connections: [],
@@ -29,10 +30,25 @@
   let settingsOpen = $state(false)
   let settingsTab = $state('general')
   let terminalOpen = $state(false)
-  let terminalTab = $state<'service' | 'shell'>('service')
+  let terminalTab = $state<'service' | 'shell' | 'workspace'>('service')
   let openTerminalInstalled = $state(false)
   const openTerminalRunning = $derived(state.terminalStatus === 'started')
-  const activeTerminalTab = $derived(openTerminalRunning ? terminalTab : 'shell')
+  const activeTerminalTab = $derived.by(() => {
+    if (terminalTab === 'workspace') return state.selected ? 'workspace' : 'shell'
+    if (terminalTab === 'service' && !openTerminalRunning) return 'shell'
+    return terminalTab
+  })
+  let remoteTerminals = $state<RemoteTerminalInfo[]>([])
+  let remoteTerminalId = $state<string | null>(null)
+  let remoteLoading = $state(false)
+  let remoteError = $state('')
+  // A new generation remounts the view so it opens a fresh server-side session.
+  let remoteGeneration = $state(0)
+  const remoteTerminal = $derived(
+    state.selected && remoteTerminalId
+      ? remoteTerminals.find((terminal) => terminal.id === remoteTerminalId)
+      : undefined
+  )
   const terminalIndicator = $derived(
     state.selected && openTerminalRunning && !state.webuiConnected
       ? 'disconnected'
@@ -79,6 +95,57 @@
     target.setPointerCapture(event.pointerId)
     drag = { target, pointerId: event.pointerId, y: event.clientY, height: dockHeight }
   }
+
+  let loadedConnection = $state<string | null>(null)
+
+  async function loadRemoteTerminals(connectionId = state.selected): Promise<void> {
+    if (!connectionId || untrack(() => remoteLoading)) return
+    if (untrack(() => loadedConnection) !== connectionId) {
+      remoteTerminals = []
+      remoteTerminalId = null
+    }
+    remoteLoading = true
+    remoteError = ''
+    try {
+      const terminals = await window.api.listRemoteTerminals(connectionId)
+      if (state.selected !== connectionId) return
+      loadedConnection = connectionId
+      remoteTerminals = terminals
+      if (!terminals.some((terminal) => terminal.id === remoteTerminalId))
+        remoteTerminalId = terminals[0]?.id ?? null
+    } catch (cause) {
+      if (state.selected !== connectionId) return
+      loadedConnection = connectionId
+      remoteTerminals = []
+      remoteTerminalId = null
+      remoteError = String(cause).replace(/^Error: /, '')
+    } finally {
+      remoteLoading = false
+    }
+  }
+
+  function closeRemoteSession(): void {
+    const connectionId = state.selected
+    const terminalId = remoteTerminalId
+    if (!connectionId || !terminalId) return
+    void (async () => {
+      try {
+        await window.api.closeRemoteTerminal(connectionId, terminalId)
+        remoteError = ''
+      } catch (cause) {
+        remoteError = String(cause).replace(/^Error: /, '')
+        return
+      }
+      // Remount the view so it opens a new server-side session.
+      remoteGeneration++
+    })()
+  }
+
+  $effect(() => {
+    const connectionId = state.selected
+    if (!terminalOpen || terminalTab !== 'workspace' || !connectionId) return
+    void loadRemoteTerminals(connectionId)
+  })
 
   $effect(() => {
     // Zoom resizes the viewport even when the terminal height stays the same.
@@ -642,11 +709,13 @@
       id="terminal-output"
       class="terminal-output"
       style:height={`${dockHeight}px`}
-      aria-label={activeTerminalTab === 'shell'
-        ? $i18n.t('terminal.hostShell')
-        : selected
-          ? $i18n.t('terminal.connectionTitle', { name: selected.name })
-          : $i18n.t('terminal.setup')}
+      aria-label={activeTerminalTab === 'workspace'
+        ? $i18n.t('terminal.workspace')
+        : activeTerminalTab === 'shell'
+          ? $i18n.t('terminal.hostShell')
+          : selected
+            ? $i18n.t('terminal.connectionTitle', { name: selected.name })
+            : $i18n.t('terminal.setup')}
     >
       <nav class="terminal-tabs" aria-label={$i18n.t('terminal.views')}>
         {#if openTerminalRunning}
@@ -661,9 +730,71 @@
           aria-pressed={activeTerminalTab === 'shell'}
           onclick={() => (terminalTab = 'shell')}>{$i18n.t('terminal.hostShell')}</button
         >
+        {#if state.selected}
+          <button
+            class:active={activeTerminalTab === 'workspace'}
+            aria-pressed={activeTerminalTab === 'workspace'}
+            onclick={() => (terminalTab = 'workspace')}>{$i18n.t('terminal.workspace')}</button
+          >
+        {/if}
       </nav>
       <div class="terminal-pane">
         {#if activeTerminalTab === 'shell'}<Terminal target={{ type: 'shell' }} readonly={false} />
+        {:else if activeTerminalTab === 'workspace'}
+          <div class="workspace-pane">
+            <div class="workspace-bar">
+              {#if remoteTerminals.length}
+                <select
+                  aria-label={$i18n.t('terminal.workspaceSelect')}
+                  value={remoteTerminalId ?? ''}
+                  disabled={remoteLoading}
+                  onchange={(event) => (remoteTerminalId = event.currentTarget.value || null)}
+                >
+                  {#each remoteTerminals as terminal (terminal.id)}
+                    <option value={terminal.id}>
+                      {terminal.url ? `${terminal.name} (${terminal.url})` : terminal.name}
+                    </option>
+                  {/each}
+                </select>
+                <button
+                  class="workspace-action"
+                  disabled={remoteLoading || !remoteTerminalId}
+                  onclick={closeRemoteSession}>{$i18n.t('terminal.workspaceEnd')}</button
+                >
+              {:else}
+                <span class="workspace-message">
+                  {remoteLoading
+                    ? $i18n.t('terminal.workspaceLoading')
+                    : $i18n.t('terminal.workspaceEmpty')}
+                </span>
+              {/if}
+              <button
+                class="workspace-action"
+                disabled={remoteLoading}
+                onclick={() => loadRemoteTerminals()}>{$i18n.t('terminal.workspaceRefresh')}</button
+              >
+              {#if remoteError}<span class="workspace-error" role="status">{remoteError}</span>{/if}
+            </div>
+            <div class="workspace-terminal">
+              {#if remoteTerminal && state.selected}
+                {#key `${state.selected}:${remoteTerminal.id}:${remoteGeneration}`}
+                  <Terminal
+                    target={{
+                      type: 'remote',
+                      connectionId: state.selected,
+                      terminalId: remoteTerminal.id,
+                      label: remoteTerminal.name
+                    }}
+                    readonly={false}
+                  />
+                {/key}
+              {:else if !remoteLoading && !remoteError}
+                <p class="workspace-message workspace-placeholder">
+                  {$i18n.t('terminal.workspaceEmpty')}
+                </p>
+              {/if}
+            </div>
+          </div>
         {:else}{#key state.selected}<Terminal
               target={{ type: 'service', id: state.selected }}
             />{/key}{/if}
@@ -735,6 +866,64 @@
   .terminal-pane {
     position: absolute;
     inset: 24px 0 0;
+  }
+  .workspace-pane {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .workspace-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    height: 24px;
+    padding: 0 8px;
+    font-size: 11px;
+    color: var(--bar-muted);
+  }
+  .workspace-bar select {
+    max-width: 260px;
+    height: 18px;
+    padding: 0 4px;
+    border: 1px solid rgb(127 127 127 / 30%);
+    border-radius: 4px;
+    background: transparent;
+    color: var(--bar-foreground);
+    font: inherit;
+  }
+  .workspace-bar select option {
+    color: initial;
+  }
+  .workspace-action {
+    padding: 0 4px;
+    color: var(--bar-muted);
+  }
+  .workspace-action:hover:not(:disabled) {
+    color: var(--bar-foreground);
+  }
+  .workspace-action:disabled {
+    opacity: 0.5;
+  }
+  .workspace-message {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .workspace-placeholder {
+    margin: 8px;
+  }
+  .workspace-error {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-danger);
+  }
+  .workspace-terminal {
+    position: relative;
+    flex: 1;
+    min-height: 0;
   }
   .terminal-output {
     position: relative;

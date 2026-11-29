@@ -48,6 +48,9 @@ const api: TetherAPI = {
   disconnectTerminal: terminals.disconnect,
   writeTerminal: terminals.write,
   resizeTerminal: terminals.resize,
+  listRemoteTerminals: (connectionId) => ipcRenderer.invoke('remoteTerminals:list', connectionId),
+  closeRemoteTerminal: (connectionId, terminalId) =>
+    ipcRenderer.invoke('remoteTerminal:close', connectionId, terminalId),
   setSettingsOpen: (open) => ipcRenderer.invoke('settings:open', open),
   getConfig: () => ipcRenderer.invoke('config:get'),
   onConfigChanged: (callback) => {
